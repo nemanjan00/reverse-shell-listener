@@ -107,8 +107,17 @@ export function restRouter() {
     if (!h || !h.alive) return res.status(404).json({ error: "no such host" });
     const cols = Number(req.body.cols) || 80;
     const rows = Number(req.body.rows) || 24;
-    const command = typeof req.body.command === "string" ? req.body.command : "";
-    log.info("host shell requested", { hostId: h.id, label: h.label(), command: command || "default shell", cols, rows });
+    let command = typeof req.body.command === "string" ? req.body.command : "";
+    if (h.hello.runtime === "browser") {
+      if (command && command !== "js") {
+        return res.status(400).json({ error: "browser runtime only supports JS channels" });
+      }
+      command = "js";
+    }
+    if (command === "js" && !h.hasFeature(8)) {
+      return res.status(400).json({ error: "host client does not support JS channels" });
+    }
+    log.info(command === "js" ? "js shell requested" : "host shell requested", { hostId: h.id, label: h.label(), command: command || "default shell", cols, rows });
     const channelId = h.openChannel({ command, cols, rows });
     if (channelId == null) {
       return res.status(503).json({ error: "could not open channel" });

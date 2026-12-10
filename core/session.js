@@ -17,10 +17,11 @@ function upgradeCommand(cols, rows) {
 // One reverse-shell connection, transport-agnostic. Transports construct it,
 // wire a backend (write/resize/close) and feed inbound bytes via push().
 export class Session extends EventEmitter {
-  constructor({ id, transport, remote, backend }) {
+  constructor({ id, transport, remote, backend, kind = "pty" }) {
     super();
     this.id = id;
-    this.transport = transport; // "tcp" | "tls" | "webshell"
+    this.transport = transport; // "tcp" | "tls" | "webshell" | "mux"
+    this.kind = kind; // "pty" | "js"
     this.remote = remote;
     this.createdAt = Date.now();
     this.alive = true;
@@ -55,6 +56,15 @@ export class Session extends EventEmitter {
     if (!this.alive) return;
     try {
       this._backend.write(Buffer.isBuffer(buf) ? buf : Buffer.from(buf));
+    } catch {
+      this.markExit();
+    }
+  }
+
+  eval(code, reset = false) {
+    if (!this.alive || typeof this._backend.eval !== "function") return;
+    try {
+      this._backend.eval(String(code ?? ""), Boolean(reset));
     } catch {
       this.markExit();
     }
@@ -102,6 +112,7 @@ export class Session extends EventEmitter {
     return {
       id: this.id,
       transport: this.transport,
+      kind: this.kind,
       remote: this.remote,
       createdAt: this.createdAt,
       lastActivityAt: this.lastActivityAt,

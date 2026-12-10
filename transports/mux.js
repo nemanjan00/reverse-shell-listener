@@ -11,6 +11,7 @@ import { log } from "../core/log.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PROTO_VERSION = 1;
+const FEATURE_JS_SHELL = 8;
 
 // Directory holding per-OS autoexec scripts. The server reads
 // autoexec/<os>.sh (or .ps1 for windows) on host connect and sends the
@@ -113,8 +114,9 @@ class Host {
     this.alive = true;
     this.createdAt = Date.now();
     this._channelSeq = 0;
+    this._evalSeq = 0;
     this._channels = new Map(); // channelId -> { session }
-    this._pending = new Map(); // channelId -> { command, cols, rows }
+    this._pending = new Map(); // channelId -> { command, cols, rows, isJs }
     this._fileSockets = new Set(); // dashboard WebSockets for file transfer
     this._proxySeq = 0;
     this._proxyHandlers = new Map(); // proxyId -> { onData(data), onClose(reason) }
@@ -212,6 +214,7 @@ class Host {
       username: this.hello.username || "",
       os: this.hello.os || "",
       arch: this.hello.arch || "",
+      runtime: this.hello.runtime || "",
       tags: this.hello.tags || "",
       features: this.hello.features || 0,
       channels: this._channels.size,
@@ -219,6 +222,7 @@ class Host {
         channelId: id,
         sessionId: ch.session.id,
         alive: ch.session.alive,
+        kind: ch.session.kind,
       })),
       alive: this.alive,
       createdAt: this.createdAt,
@@ -232,12 +236,20 @@ class Host {
     return who;
   }
 
-  // Ask the client to spawn a new PTY shell.
+  hasFeature(bit) {
+    return (Number(this.hello.features) & bit) !== 0;
+  }
+
+  // Ask the client to spawn a new shell or JS REPL channel.
   openChannel({ command = "", cols = 80, rows = 24 } = {}) {
     if (!this.alive) return null;
+    const isBrowser = this.hello.runtime === "browser";
+    if (isBrowser && command && command !== "js") return null;
+    const isJs = this.hasFeature(FEATURE_JS_SHELL) && (isBrowser || command === "js");
+    const effectiveCommand = isJs ? "js" : command;
     const channelId = ++this._channelSeq;
-    this._pending.set(channelId, { command, cols, rows });
-    this.send({ openRequest: { channelId, command, cols, rows } });
+    this._pending.set(channelId, { command: effectiveCommand, cols, rows, isJs });
+    this.send({ openRequest: { channelId, command: effectiveCommand, cols, rows } });
     return channelId;
   }
 
@@ -271,19 +283,34 @@ class Host {
       resize: (cols, rows) => this.send({ resize: { channelId, cols, rows } }),
       close: () => this.send({ close: { channelId, reason: "operator" } }),
     };
+    if (pend.isJs) {
+      backend.write = () => {};
+      backend.eval = (code, reset) => {
+        this.send({ jsEval: { channelId, evalId: ++this._evalSeq, code, reset } });
+        const ch = this._channels.get(channelId);
+        if (reset && ch) {
+          ch.session.push(Buffer.from("\r\n\x1b[90m[rsl js] context reset\x1b[0m"));
+          ch.session.emit("js_status", { incomplete: false });
+        }
+      };
+    }
 
     const session = registry.create({
       transport: "mux",
       remote: `${this.label()} ch#${channelId}`,
+      kind: pend.isJs ? "js" : "pty",
       backend,
     });
-    // A mux channel is a real PTY on the far side already.
     session.upgraded = true;
     session.cols = pend.cols;
     session.rows = pend.rows;
     if (pid) session.pid = pid;
 
-    this._channels.set(channelId, { session });
+    this._channels.set(channelId, { session, isJs: pend.isJs });
+    if (pend.isJs) {
+      const label = this.hello.runtime === "browser" ? "browser" : `node ${this.hello.os}/${this.hello.arch}`;
+      session.push(Buffer.from(`\x1b[90m[rsl js] ${label} ready — /reset clears context, Ctrl+D closes\x1b[0m\r\n\x1b[32mjs>\x1b[0m `));
+    }
     hosts.update(this);
     log.info("mux channel opened", { hostId: this.id, channelId, sessionId: session.id, remote: session.remote });
   }
@@ -292,6 +319,22 @@ class Host {
     this._pending.delete(channelId);
     console.error(`[mux]  channel ${channelId} open failed: ${message}`);
     log.warn("mux channel open failed", { hostId: this.id, channelId, message });
+  }
+
+  onJsResult(channelId, res) {
+    if (res.ready) return;
+    const ch = this._channels.get(channelId);
+    if (!ch) return;
+    if (res.output) ch.session.push(Buffer.from(String(res.output).replace(/\r?\n/g, "\r\n")));
+    if (res.error) {
+      ch.session.push(Buffer.from(`\x1b[31m${String(res.error).replace(/\r?\n/g, "\r\n")}\x1b[0m`));
+    }
+    if (res.incomplete) {
+      ch.session.push(Buffer.from("\r\n\x1b[33m... \x1b[0m"));
+    } else {
+      ch.session.push(Buffer.from("\r\n\x1b[32mjs>\x1b[0m "));
+    }
+    ch.session.emit("js_status", { incomplete: Boolean(res.incomplete) });
   }
 
   onData(channelId, data) {
@@ -379,6 +422,7 @@ export function registerMux(app) {
           arch: frame.hello.arch,
           tags: frame.hello.tags,
           version: frame.hello.version,
+          runtime: frame.hello.runtime || "",
           features: Number(frame.hello.features) || 0,
         };
         hosts.add(host);
@@ -394,7 +438,7 @@ export function registerMux(app) {
           host.send({ autoExec: ae });
         }
 
-        // Auto-open one shell so the host is immediately usable.
+        // Auto-open one shell (JS REPL for browser payloads) so the host is immediately usable.
         host.openChannel();
         return;
       }
@@ -410,6 +454,9 @@ export function registerMux(app) {
           break;
         case "data":
           host.onData(frame.data.channelId, frame.data.data);
+          break;
+        case "jsResult":
+          host.onJsResult(frame.jsResult.channelId, frame.jsResult);
           break;
         case "close":
           host.onClose(frame.close.channelId);

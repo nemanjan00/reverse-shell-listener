@@ -175,6 +175,54 @@ function serverURLFromRequest(req) {
   return host ? `${proto}://${host}/mux` : "";
 }
 
+function buildJsPayload(opts) {
+  const minifiedPath = path.resolve(here, "..", "public", "dist", "jsh.min.js");
+  const rawPath = path.resolve(here, "..", "payload", "jsh.js");
+  const payloadPath = opts.autoConnect === false || !fs.existsSync(minifiedPath) ? rawPath : minifiedPath;
+  if (!fs.existsSync(payloadPath)) {
+    throw new Error("payload not found");
+  }
+  const source = fs.readFileSync(payloadPath, "utf8");
+  if (opts.autoConnect === false) return source;
+
+  const cfg = { server: opts.server, token: opts.token || "" };
+  if (opts.tags) cfg.tags = opts.tags;
+  if (opts.username) cfg.username = opts.username;
+  if (opts.reconnectMs) cfg.reconnectMs = opts.reconnectMs;
+  if (opts.reconnect === false) cfg.reconnect = false;
+  return `globalThis.__RSL_CONFIG__ = ${JSON.stringify(cfg)};\n${source}`;
+}
+
+function normalizeJsOptions(query, fallbackServer) {
+  const rawServer = String(query.server || "").trim();
+  let server = rawServer || fallbackServer;
+  if (server && !/^wss?:\/\//i.test(server)) {
+    if (/^https?:\/\//i.test(server)) {
+      server = server.replace(/^http:/i, "ws:").replace(/^https:/i, "wss:");
+    } else {
+      throw new Error("server must be a ws:// or wss:// URL");
+    }
+  }
+  if (server) {
+    const u = new URL(server.replace(/\/+$/, ""));
+    if (!/^wss?:$/.test(u.protocol)) throw new Error("server must be a ws:// or wss:// URL");
+    if (!u.pathname || u.pathname === "/") u.pathname = "/mux";
+    server = u.toString().replace(/\/+$/, "");
+  }
+  const tags = String(query.tags || "").trim();
+  if (tags && !/^[A-Za-z0-9_.:, -]{1,128}$/.test(tags)) {
+    throw new Error("invalid tags");
+  }
+  const username = String(query.username || "").trim();
+  if (username && !/^[A-Za-z0-9_.-]{1,64}$/.test(username)) {
+    throw new Error("invalid username");
+  }
+  const reconnectMs = Math.min(3600000, Math.max(0, parseInt(query.reconnectMs, 10) || 0));
+  const autoConnect = !(query.raw === "1" || query.raw === "true");
+  const reconnect = query.reconnect !== "0" && query.reconnect !== "false";
+  return { server, tags, username, reconnectMs, autoConnect, reconnect };
+}
+
 // Public, token-gated download endpoint. Mounted BEFORE requireAuth in
 // server.js so badUSB scripts don't need a session cookie.
 export function dlRouter() {
@@ -208,6 +256,30 @@ export function dlRouter() {
       if (!res.headersSent) {
         res.status(500).json({ error: "build failed", detail: err.message });
       }
+    }
+  });
+
+  router.get("/jsh", (req, res) => {
+    if (!config.BUILD_TOKEN) {
+      return res.status(404).json({ error: "BUILD_TOKEN not set" });
+    }
+    const token = String(req.query.token || "");
+    if (!token || token !== config.BUILD_TOKEN) {
+      return res.status(403).json({ error: "invalid token" });
+    }
+
+    try {
+      const opts = normalizeJsOptions(req.query, serverURLFromRequest(req));
+      const source = buildJsPayload({ ...opts, token });
+      const download = req.query.download === "1" || req.query.download === "true";
+      res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+      res.setHeader(
+        "Content-Disposition",
+        `${download ? "attachment" : "inline"}; filename="rsl-jsh.js"`
+      );
+      res.send(source);
+    } catch (err) {
+      res.status(400).json({ error: err.message });
     }
   });
 
@@ -265,6 +337,18 @@ export function buildRouter() {
   // /api/build), so only authenticated operators see it.
   router.get("/token", (req, res) => {
     res.json({ token: config.BUILD_TOKEN || "" });
+  });
+
+  router.get("/jsh", (req, res) => {
+    try {
+      const opts = normalizeJsOptions(req.query, serverURLFromRequest(req));
+      const source = buildJsPayload({ ...opts, token: config.BUILD_TOKEN || "" });
+      res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+      res.setHeader("Content-Disposition", 'attachment; filename="rsl-jsh.js"');
+      res.send(source);
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
   });
 
   router.get("/client", async (req, res) => {

@@ -20,6 +20,7 @@ transports/    inbound shell transports: tcp, tls, webshell, mux, HTTP CONNECT p
 tls/           self-signed cert generation for the TLS transport
 proto/         mux.proto — the protobuf schema for the mux transport
 client/        Go mux client (cmd/main.go, client.go, pty/, muxpb/)
+payload/       jsh.js — zero-dependency JS mux client for browsers and Node 22+
 src/           dashboard frontend (qrp + xterm.js, Dracula theme)
 public/        static dashboard shell (index.html); bundle output in public/dist/
 build.js       esbuild bundler config (src/ -> public/dist/)
@@ -36,8 +37,8 @@ npm run build           # esbuild: bundle src/ -> public/dist/app.{js,css}
 npm run watch           # rebuild on change
 npm start               # build + run server.js (requires AUTH_USER / AUTH_PASS)
 npm run dev             # build + node --watch server.js
-node build.js           # one-shot dev build (unminified)
-NODE_ENV=production node build.js  # minified build
+node build.js           # one-shot build (minified; also writes public/dist/jsh.min.js)
+node build.js --no-minify  # unminified dev build
 
 # Go client
 cd client && go build -o rsl-client ./cmd
@@ -95,8 +96,8 @@ non-`HttpOnly` `rsl_csrf` cookie, and the frontend must send its value in the
 `X-CSRF-Token` header on `POST`/`DELETE`/etc.
 
 Implant-facing endpoints cannot use operator session cookies, so they are gated
-by the shared `BUILD_TOKEN` when it is set: `/mux`, `/dl`, `/dl/s`, and
-`/webshell/*`. `/webshell/register` accepts the token via `?token=` or
+by the shared `BUILD_TOKEN` when it is set: `/mux`, `/dl`, `/dl/s`, `/dl/jsh`,
+and `/webshell/*`. `/webshell/register` accepts the token via `?token=` or
 `X-RSL-Token`; poll and output require it on every request. The raw TCP and TLS
 reverse-shell listeners are unauthenticated by definition.
 
@@ -145,9 +146,17 @@ request is detected as HTTPS (e.g., behind an HTTPS reverse proxy).
 ## Mux protocol notes
 
 - Hosts send a `Hello` frame with hostname, user, OS, arch, tags, `BUILD_TOKEN`,
-  and a `features` bitmap (`FEATURE_FILE_TRANSFER=1`, `FEATURE_PROXY=2`,
-  `FEATURE_FILE_MANAGER=4`). Newer clients set all bits; the dashboard hides
+  `runtime` (`"go"`, `"node"`, or `"browser"`), and a `features` bitmap
+  (`FEATURE_FILE_TRANSFER=1`, `FEATURE_PROXY=2`, `FEATURE_FILE_MANAGER=4`,
+  `FEATURE_JS_SHELL=8`). Newer clients set all bits; the dashboard hides
   file transfer, proxy, and file-manager UI for hosts that do not advertise them.
+- `FEATURE_JS_SHELL` clients accept `command="js"` channels driven by
+  `JsEval`/`JsResult` frames instead of PTY bytes. Sessions carry
+  `kind: "js"`; the dashboard REPL sends `{type:"js_eval", code, reset}` over
+  `/api/ws/session/:id`, and the server streams formatted output plus
+  `{type:"js_status", incomplete}` prompts. Browser-runtime hosts only allow
+  `js` channels; Node hosts also allow OS shell channels via `spawn` (or
+  optional `node-pty`).
 - File transfer and file-system browser frames are relayed between the
   dashboard and the Go client as JSON over browser WebSockets and protobuf over
   the host's mux WebSocket.

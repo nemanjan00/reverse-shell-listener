@@ -146,10 +146,12 @@ export function registerWs(app) {
     const onData = (buf) => sendBinary(buf);
     const onExit = () => sendControl({ type: "exit" });
     const onMeta = () => sendControl({ type: "meta", session: session.meta() });
+    const onJsStatus = (status) => sendControl({ type: "js_status", ...status });
 
     session.on("data", onData);
     session.on("exit", onExit);
     session.on("meta", onMeta);
+    session.on("js_status", onJsStatus);
 
     ws.on("message", (data, isBinary) => {
       // Text frames (ws@7 delivers them as strings) are JSON control; binary
@@ -170,6 +172,8 @@ export function registerWs(app) {
       else if (msg.type === "upgrade") session.upgrade();
       else if (msg.type === "stdin" && typeof msg.data === "string") {
         session.write(Buffer.from(msg.data, "utf8"));
+      } else if (msg.type === "js_eval" && session.kind === "js") {
+        session.eval(typeof msg.code === "string" ? msg.code : "", Boolean(msg.reset));
       }
     }
 
@@ -177,6 +181,7 @@ export function registerWs(app) {
       session.off("data", onData);
       session.off("exit", onExit);
       session.off("meta", onMeta);
+      session.off("js_status", onJsStatus);
     });
   });
 

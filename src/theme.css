@@ -292,6 +292,12 @@ body {
   background: rgba(139, 233, 253, 0.12);
 }
 
+.badge.js {
+  color: #f1fa8c;
+  border-color: #f1fa8c;
+  background: rgba(241, 250, 140, 0.12);
+}
+
 /* --- Main pane ----------------------------------------------------------- */
 .main {
   flex: 1 1 auto;
@@ -584,6 +590,17 @@ body {
 
 .session.host {
   gap: 6px;
+}
+
+.host-quick-actions {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.btn.js-btn {
+  color: #f1fa8c;
+  border-color: rgba(241, 250, 140, 0.45);
 }
 
 /* Scrollbars, Dracula-styled */
@@ -1256,4 +1273,32 @@ body {
 
 .payload-block .btn {
   align-self: flex-start;
+}
+
+.js-builder {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.field-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.js-manual ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--d-muted, #6272a4);
+  line-height: 1.45;
+}
+
+.shortcut-section {
+  margin-top: 8px;
+  grid-column: 1 / -1;
 }

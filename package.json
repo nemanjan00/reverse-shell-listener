@@ -8,7 +8,7 @@
     "build": "node build.js",
     "watch": "node build.js --watch",
     "start": "node build.js && node server.js",
-    "dev": "node build.js && node --watch server.js",
+    "dev": "node build.js --no-minify && node --watch server.js",
     "cli": "node cli.js",
     "test": "AUTH_USER=test AUTH_PASS=test API_TOKEN=test-api-token node --test tests/**/*.test.js"
   },

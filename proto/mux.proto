@@ -15,8 +15,8 @@ option go_package = "github.com/nemanjan00/reverse-shell-listener/client/muxpb";
 // with OpenOk/OpenError, then raw PTY bytes flow both ways as Data frames.
 //
 // Directions:
-//   client -> server : Hello, OpenOk, OpenError, Data, Close, Pong, Ping, AutoExecResult, FileStart, FileChunk, FileDone, ProxyOpen, ProxyData, ProxyClose
-//   server -> client : OpenRequest, Data, Resize, Close, Ping, Pong, AutoExec, FileRequest, FileStart, FileChunk, FileDone, ProxyOpen, ProxyData, ProxyClose
+//   client -> server : Hello, OpenOk, OpenError, Data, Close, Pong, Ping, AutoExecResult, FileStart, FileChunk, FileDone, ProxyOpen, ProxyData, ProxyClose, FsListResult, FsStatResult, JsResult
+//   server -> client : OpenRequest, Data, Resize, Close, Ping, Pong, AutoExec, FileRequest, FileStart, FileChunk, FileDone, ProxyOpen, ProxyData, ProxyClose, FsList, FsStat, JsEval
 //   File* frames are relayed between the dashboard and the client via the server.
 //   Proxy* frames tunnel arbitrary TCP connections through a mux host.
 
@@ -45,6 +45,8 @@ message Frame {
     FsListResult   fs_list_result   = 21; // client -> server: directory listing
     FsStat         fs_stat          = 22; // server -> client: stat path
     FsStatResult   fs_stat_result   = 23; // client -> server: stat result
+    JsEval         js_eval          = 24; // server -> client: evaluate JS in a "js" channel
+    JsResult       js_result        = 25; // client -> server: result of a JsEval
   }
 }
 
@@ -61,6 +63,7 @@ message Hello {
   string tags     = 6;  // free-form label the operator can set on the implant
   string token    = 7;  // BUILD_TOKEN; server rejects the connection if it mismatches
   uint32 features = 8;  // bitmap of Feature bits the client supports
+  string runtime  = 9;  // "go", "node", or "browser"
 }
 
 // Feature bits advertised by the client in Hello.features. Newer clients set
@@ -71,6 +74,7 @@ enum Feature {
   FEATURE_FILE_TRANSFER = 1;  // FileRequest/FileStart/FileChunk/FileDone
   FEATURE_PROXY         = 2;  // ProxyOpen/ProxyData/ProxyClose
   FEATURE_FILE_MANAGER  = 4;  // FsList/FsStat
+  FEATURE_JS_SHELL      = 8;  // command="js" channels using JsEval/JsResult
 }
 
 // Server asks the client to spawn a new shell channel.
@@ -217,4 +221,24 @@ message FsStatResult {
   bool   is_dir     = 4;
   uint64 size       = 5;
   int64  mod_time   = 6;  // Unix milliseconds
+}
+
+// Server asks a client to evaluate JS in a persistent channel context.
+message JsEval {
+  uint32 channel_id = 1;
+  uint32 eval_id    = 2;  // echoed back in JsResult
+  string code       = 3;
+  bool   reset      = 4;  // reset the context before evaluating
+}
+
+// Client returns the result of a JsEval. On channel open/reset the client
+// sends ready=true with eval_id=0. Incomplete=true means the code ended with
+// an open block/continuation; the server keeps the channel in continuation mode.
+message JsResult {
+  uint32 channel_id = 1;
+  uint32 eval_id    = 2;
+  string output     = 3;  // captured console output + formatted completion value
+  bool   error      = 4;
+  bool   incomplete = 5;
+  bool   ready      = 6;
 }

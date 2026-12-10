@@ -13,9 +13,9 @@ class Registry extends EventEmitter {
     this._sessions = new Map();
   }
 
-  create({ transport, remote, backend }) {
+  create({ transport, remote, backend, kind }) {
     const id = crypto.randomUUID();
-    const session = new Session({ id, transport, remote, backend });
+    const session = new Session({ id, transport, remote, backend, kind });
     this._sessions.set(id, session);
 
     const onUpdate = () => this.emit("update", session);

@@ -1,8 +1,12 @@
 import * as esbuild from "esbuild";
+import fs from "node:fs";
+import path from "node:path";
 
-// Bundles the qrp + xterm dashboard from src/ into public/dist/.
-//   node build.js          one-shot build
-//   node build.js --watch  rebuild on change
+const minify = !process.argv.includes("--no-minify") && process.env.NODE_ENV !== "development";
+const jshSource = fs.readFileSync("payload/jsh.js", "utf8");
+fs.mkdirSync("public/dist", { recursive: true });
+fs.writeFileSync("public/dist/jsh.min.js", esbuild.transformSync(jshSource, { minify }).code);
+
 const options = {
   entryPoints: ["src/app.js"],
   bundle: true,
@@ -10,7 +14,7 @@ const options = {
   outdir: "public/dist",
   entryNames: "app",
   sourcemap: true,
-  minify: process.env.NODE_ENV === "production",
+  minify,
   loader: {
     ".css": "css",
     ".woff": "file",
