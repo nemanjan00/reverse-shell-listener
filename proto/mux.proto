@@ -238,7 +238,7 @@ message JsResult {
   uint32 channel_id = 1;
   uint32 eval_id    = 2;
   string output     = 3;  // captured console output + formatted completion value
-  bool   error      = 4;
+  string error      = 4;  // formatted exception text (rendered in red by the dashboard)
   bool   incomplete = 5;
   bool   ready      = 6;
 }

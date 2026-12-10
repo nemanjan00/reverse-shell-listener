@@ -276,13 +276,14 @@ describe("jsh payload", () => {
     assert.equal(badShell.status, 400);
   });
 
-  it("runs Node JS shell and OS shell channels over mux", async () => {
-    const rawSource = await (await fetch(`${baseUrl}/dl/jsh?token=buildtok&raw=1`)).text();
-    const child = spawn(process.execPath, ["-"], { stdio: ["pipe", "pipe", "pipe"] });
+  it("runs Node JS shell and OS shell channels over mux via node -e eval", async () => {
+    const payloadUrl = `${baseUrl}/dl/jsh?token=buildtok&server=${encodeURIComponent(`${wsBase}/mux`)}&tags=node-test`;
+    const child = spawn(process.execPath, ["-e", `fetch(${JSON.stringify(payloadUrl)}).then(r => r.text()).then(eval)`], {
+      stdio: ["pipe", "pipe", "pipe"],
+    });
     cleanups.push(() => child.kill("SIGKILL"));
-    child.stdin.write(`globalThis.__RSL_CONFIG__ = ${JSON.stringify({ server: `${wsBase}/mux`, token: "buildtok", reconnect: false, tags: "node-test" })};\n`);
-    child.stdin.write(rawSource);
-    child.stdin.end();
+    let stderr = "";
+    child.stderr.on("data", (d) => { stderr += d.toString(); });
 
     const host = await waitFor(async () => {
       const hosts = await apiGet(baseUrl, cookie, "/api/hosts");
@@ -326,7 +327,10 @@ describe("jsh payload", () => {
     jsWs.send(JSON.stringify({ type: "js_eval", code: "", reset: true }));
     await waitPrompt(jsWs);
     jsWs.send(JSON.stringify({ type: "js_eval", code: "p" }));
-    assert.match(await waitPrompt(jsWs), /p is not defined/);
+    const errOut = await waitPrompt(jsWs);
+    assert.match(errOut, /p is not defined/);
+    assert.doesNotMatch(errOut, /\x1b\[31mtrue\x1b\[0m/);
+    assert.equal(stderr, "");
 
     const shChannel = await openChannel("sh");
     assert.equal(shChannel.kind, "pty");
@@ -334,7 +338,7 @@ describe("jsh payload", () => {
     cleanups.push(() => shWs.close());
     await waitForOutput(shWs, () => false, 250).catch(() => {});
     shWs.send(Buffer.from("echo $((6 * 7))\n", "utf8"));
-    const echoed = await waitForOutput(shWs, (t) => /(?:^|\r?\n)42\r?\n/.test(t), 5000);
+    const echoed = await waitForOutput(shWs, (t) => /(?:^|[\r\n])42\r?\n/.test(t), 5000);
     assert.match(echoed.text, /42/);
 
     shWs.send(Buffer.from("exit\n", "utf8"));

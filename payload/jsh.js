@@ -87,7 +87,7 @@
 				fVar(1, r.channelId),
 				fVar(2, r.evalId),
 				fStr(3, r.output),
-				fVar(4, r.error),
+				fStr(4, r.error),
 				fVar(5, r.incomplete),
 				fVar(6, r.ready),
 			]));
@@ -324,6 +324,37 @@
 		return String(text || "").replace(/\r?\n/g, "\r\n");
 	}
 
+	function loadBuiltin(name) {
+		if (typeof process !== "undefined" && typeof process.getBuiltinModule === "function") {
+			const m = process.getBuiltinModule(name);
+			return Promise.resolve(m && m.default ? m.default : m);
+		}
+		return import(name).then((m) => (m && m.default ? m.default : m));
+	}
+
+	function optionalRequire(name) {
+		try {
+			if (typeof process !== "undefined" && typeof process.getBuiltinModule === "function") {
+				const { createRequire } = process.getBuiltinModule("node:module");
+				return createRequire(`${process.cwd()}/__rsl__.js`)(name);
+			}
+		} catch {}
+		return null;
+	}
+
+	function formatStack(err) {
+		if (!err || !err.stack) return formatError(err);
+		return String(err.stack)
+			.split("\n")
+			.filter((line, idx) => idx === 0 || line.includes("rsl-repl.js") || line.includes("<anonymous>"))
+			.slice(0, 6)
+			.join("\n");
+	}
+
+	function shQuote(value) {
+		return `'${String(value).replace(/'/g, `'\\''`)}'`;
+	}
+
 	async function evaluateBrowserChannel(ch, frame, sendResult) {
 		if (frame.reset) ch.buffer = "";
 		const parts = [];
@@ -362,23 +393,22 @@
 			if (value !== undefined) parts.push(inspectBrowser(value));
 		} catch (err) {
 			if (err instanceof SyntaxError && isIncompleteJs(code, err)) {
-				sendResult(ch.channelId, frame.evalId, "", false, true);
+				sendResult(ch.channelId, frame.evalId, "", "", true);
 				return;
 			}
-			error = true;
-			parts.push(formatError(err));
+			error = formatStack(err);
 		} finally {
 			root.console = prevConsole;
 		}
 		ch.buffer = "";
-		sendResult(ch.channelId, frame.evalId, wrapCrlf(parts.length ? parts.join("\n") + "\n" : ""), error, false);
+		sendResult(ch.channelId, frame.evalId, wrapCrlf(parts.length ? parts.join("\n") + "\n" : ""), error ? wrapCrlf(error + "\n") : "", false);
 	}
 
 	function createBrowserEvalLoop(sendResult) {
 		let queue = Promise.resolve();
 		return function handleJsEval(ch, frame) {
 			queue = queue.then(() => evaluateBrowserChannel(ch, frame, sendResult)).catch((err) => {
-				sendResult(ch.channelId, frame.evalId, wrapCrlf(formatError(err) + "\n"), true, false);
+				sendResult(ch.channelId, frame.evalId, "", wrapCrlf(formatError(err) + "\n"), false);
 			});
 		};
 	}
@@ -410,13 +440,9 @@
 	}
 
 	async function createNodeChannels(ctx, node) {
-		const { os, vm, util, childProcess } = node;
-		let ptyModule = null;
-		if (os.platform() !== "win32") {
-			try {
-				ptyModule = (await import("node-pty")).default || null;
-			} catch {}
-		}
+		const { os, vm, util, childProcess, fs } = node;
+		const ptyModule = os.platform() !== "win32" ? optionalRequire("node-pty") : null;
+		const scriptBin = ["/usr/bin/script", "/bin/script", "/usr/local/bin/script"].find((p) => fs.existsSync(p)) || null;
 
 		function makeVmContext(ch) {
 			const sandbox = {
@@ -492,11 +518,25 @@
 					kill: () => p.kill(),
 				};
 			}
-			const proc = childProcess.spawn(file, args, {
+			const isWin = os.platform() === "win32";
+			let spawnFile = file;
+			let spawnArgs = args;
+			if (!isWin && scriptBin) {
+				spawnFile = scriptBin;
+				spawnArgs = os.platform() === "darwin"
+					? ["-q", "/dev/null", file, ...args]
+					: ["-qfc", [file, ...args].map(shQuote).join(" "), "/dev/null"];
+			} else if (!isWin && args.length === 0) {
+				spawnArgs = ["-i"];
+			}
+			const proc = childProcess.spawn(spawnFile, spawnArgs, {
 				env,
 				cwd: process.cwd(),
-				detached: os.platform() !== "win32",
+				detached: !isWin && spawnFile !== scriptBin,
 			});
+			if (scriptBin && !isWin && proc.stdin.writable) {
+				proc.stdin.write(`stty rows ${rows} cols ${cols} 2>/dev/null\n`);
+			}
 			return {
 				pid: proc.pid,
 				pty: null,
@@ -508,7 +548,7 @@
 				},
 				kill: () => {
 					try {
-						if (os.platform() !== "win32" && proc.pid) process.kill(-proc.pid, "SIGKILL");
+						if (!isWin && proc.pid) process.kill(-proc.pid, "SIGKILL");
 						else proc.kill();
 					} catch {
 						proc.kill();
@@ -547,17 +587,16 @@
 			} catch (err) {
 				if (err instanceof SyntaxError && isIncompleteJs(code, err)) {
 					ch.evaluating = false;
-					sendResult(ch.channelId, frame.evalId, "", false, true);
+					sendResult(ch.channelId, frame.evalId, "", "", true);
 					return;
 				}
-				error = true;
-				ch.output.push(err && err.stack ? err.stack : formatError(err));
+				error = formatStack(err);
 			}
 			ch.evaluating = false;
 			ch.buffer = "";
 			const output = ch.output.length ? ch.output.join("\n") + "\n" : "";
 			ch.output.length = 0;
-			sendResult(ch.channelId, frame.evalId, wrapCrlf(output), error, false);
+			sendResult(ch.channelId, frame.evalId, wrapCrlf(output), error ? wrapCrlf(error + "\n") : "", false);
 		}
 
 		let evalQueue = Promise.resolve();
@@ -578,7 +617,8 @@
 						log(level, args) {
 							const text = args.map((a) => util.inspect(a, { depth: 3, maxArrayLength: 50 })).join(" ") + "\n";
 							if (ch.evaluating) ch.output.push(text.replace(/\n$/, ""));
-							else sendResult(ch.channelId, 0, wrapCrlf(text), level === "error" || level === "warn", false);
+							else if (level === "error" || level === "warn") sendResult(ch.channelId, 0, "", wrapCrlf(text), false);
+							else sendResult(ch.channelId, 0, wrapCrlf(text), "", false);
 						},
 					};
 					ch.context = makeVmContext(ch);
@@ -667,10 +707,12 @@
 			ws.binaryType = "arraybuffer";
 
 			ws.onopen = async () => {
+			  try {
 				let hello;
 				if (isNode) {
-					const [os, processMod] = await Promise.all([import("node:os"), import("node:process")]);
-					const user = processMod.userInfo ? processMod.userInfo().username : processMod.env.USER || processMod.env.USERNAME || "node";
+					const [os, fs] = await Promise.all([loadBuiltin("node:os"), loadBuiltin("node:fs")]);
+					let user = process.env.USER || process.env.USERNAME || "node";
+					try { user = os.userInfo().username || user; } catch {}
 					hello = {
 						hostname: os.hostname(),
 						username: user,
@@ -683,10 +725,11 @@
 						runtime: "node",
 					};
 					channelApi = await createNodeChannels(ctx, {
-						os: os.default || os,
-						vm: (await import("node:vm")).default,
-						util: (await import("node:util")).default,
-						childProcess: (await import("node:child_process")).default,
+						os,
+						fs,
+						vm: await loadBuiltin("node:vm"),
+						util: await loadBuiltin("node:util"),
+						childProcess: await loadBuiltin("node:child_process"),
 					});
 				} else {
 					const nav = root.navigator || {};
@@ -704,6 +747,10 @@
 					channelApi = createBrowserChannels(ctx);
 				}
 				ctx.send({ hello });
+			  } catch (err) {
+				if (root.console && root.console.error) root.console.error("rslShell init failed:", err);
+				try { ws.close(); } catch {}
+			  }
 			};
 
 			ws.onmessage = (ev) => {

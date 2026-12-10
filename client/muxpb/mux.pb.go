@@ -2034,7 +2034,7 @@ type JsResult struct {
 	ChannelId     uint32                 `protobuf:"varint,1,opt,name=channel_id,json=channelId,proto3" json:"channel_id,omitempty"`
 	EvalId        uint32                 `protobuf:"varint,2,opt,name=eval_id,json=evalId,proto3" json:"eval_id,omitempty"`
 	Output        string                 `protobuf:"bytes,3,opt,name=output,proto3" json:"output,omitempty"` // captured console output + formatted completion value
-	Error         bool                   `protobuf:"varint,4,opt,name=error,proto3" json:"error,omitempty"`
+	Error         string                 `protobuf:"bytes,4,opt,name=error,proto3" json:"error,omitempty"`   // formatted exception text (rendered in red by the dashboard)
 	Incomplete    bool                   `protobuf:"varint,5,opt,name=incomplete,proto3" json:"incomplete,omitempty"`
 	Ready         bool                   `protobuf:"varint,6,opt,name=ready,proto3" json:"ready,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -2092,11 +2092,11 @@ func (x *JsResult) GetOutput() string {
 	return ""
 }
 
-func (x *JsResult) GetError() bool {
+func (x *JsResult) GetError() string {
 	if x != nil {
 		return x.Error
 	}
-	return false
+	return ""
 }
 
 func (x *JsResult) GetIncomplete() bool {
@@ -2271,7 +2271,7 @@ const file_proto_mux_proto_rawDesc = "" +
 	"channel_id\x18\x01 \x01(\rR\tchannelId\x12\x17\n" +
 	"\aeval_id\x18\x02 \x01(\rR\x06evalId\x12\x16\n" +
 	"\x06output\x18\x03 \x01(\tR\x06output\x12\x14\n" +
-	"\x05error\x18\x04 \x01(\bR\x05error\x12\x1e\n" +
+	"\x05error\x18\x04 \x01(\tR\x05error\x12\x1e\n" +
 	"\n" +
 	"incomplete\x18\x05 \x01(\bR\n" +
 	"incomplete\x12\x14\n" +

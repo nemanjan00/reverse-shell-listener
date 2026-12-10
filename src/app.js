@@ -362,8 +362,7 @@ const termCtl = (() => {
 
   const redrawJsLine = (oldLen, oldPos) => {
     if (!term) return;
-    const back = oldLen - oldPos;
-    if (back > 0) term.write(`\x1b[${back}D`);
+    if (oldPos > 0) term.write(`\x1b[${oldPos}D`);
     term.write("\x1b[K" + jsLine);
     const fwd = jsLine.length - jsPos;
     if (fwd > 0) term.write(`\x1b[${fwd}D`);
