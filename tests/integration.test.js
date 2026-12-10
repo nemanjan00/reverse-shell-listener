@@ -46,6 +46,17 @@ async function getCsrf(baseUrl, sessionCookie) {
 function openWs(url, headers = {}) {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url, { headers });
+    ws._queue = [];
+    ws._waiters = [];
+    ws.on("message", (data) => {
+      const waiter = ws._waiters.shift();
+      if (waiter) {
+        clearTimeout(waiter.timer);
+        waiter.resolve(data.toString());
+      } else {
+        ws._queue.push(data.toString());
+      }
+    });
     const timer = setTimeout(() => reject(new Error("websocket open timeout")), 5000);
     ws.on("open", () => {
       clearTimeout(timer);
@@ -55,15 +66,11 @@ function openWs(url, headers = {}) {
   });
 }
 
-function nextMessage(ws, timeoutMs = 3000) {
+function nextMessage(ws, timeoutMs = 10000) {
+  if (ws._queue && ws._queue.length) return Promise.resolve(ws._queue.shift());
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("websocket message timeout")), timeoutMs);
-    const onMsg = (data) => {
-      clearTimeout(timer);
-      ws.off("message", onMsg);
-      resolve(data.toString());
-    };
-    ws.on("message", onMsg);
+    ws._waiters.push({ resolve, timer });
   });
 }
 
