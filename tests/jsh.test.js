@@ -340,6 +340,14 @@ describe("jsh payload", () => {
     shWs.send(Buffer.from("echo $((6 * 7))\n", "utf8"));
     const echoed = await waitForOutput(shWs, (t) => /(?:^|[\r\n])42\r?\n/.test(t), 5000);
     assert.match(echoed.text, /42/);
+    assert.doesNotMatch(echoed.text, /stty rows/);
+
+    shWs.send(JSON.stringify({ type: "resize", cols: 100, rows: 40 }));
+    await new Promise((r) => setTimeout(r, 150));
+    shWs.send(Buffer.from("stty size\n", "utf8"));
+    const sized = await waitForOutput(shWs, (t) => /40 100/.test(t) || /Inappropriate ioctl/.test(t), 5000);
+    assert.doesNotMatch(sized.text, /stty rows/);
+    if (!/Inappropriate ioctl/.test(sized.text)) assert.match(sized.text, /40 100/);
 
     shWs.send(Buffer.from("exit\n", "utf8"));
     await waitFor(async () => {

@@ -534,9 +534,43 @@
 				cwd: process.cwd(),
 				detached: !isWin && spawnFile !== scriptBin,
 			});
-			if (scriptBin && !isWin && proc.stdin.writable) {
-				proc.stdin.write(`stty rows ${rows} cols ${cols} 2>/dev/null\n`);
-			}
+			let resizeTimer = null;
+			let resizeAttempts = 0;
+			let ptyDevice = null;
+			let pendingSize = [cols, rows];
+			const isDarwin = os.platform() === "darwin";
+			const flushResize = () => {
+				resizeTimer = null;
+				if (proc.exitCode !== null || proc.signalCode !== null) return;
+				const [c, r] = pendingSize;
+				if (ptyDevice) {
+					const args = isDarwin
+						? ["-f", ptyDevice, "rows", String(r), "cols", String(c)]
+						: ["-F", ptyDevice, "rows", String(r), "cols", String(c)];
+					const st = childProcess.spawn("stty", args, { stdio: "ignore" });
+					st.on("error", () => {});
+					return;
+				}
+				if (!scriptBin || isWin) return;
+				const ps = childProcess.spawn("ps", ["-o", "tty=", "--ppid", String(proc.pid)], { stdio: ["ignore", "pipe", "ignore"] });
+				let out = "";
+				ps.stdout.on("data", (d) => { out += d; });
+				ps.on("error", () => {});
+				ps.on("close", () => {
+					const tty = out.trim().split(/\s+/)[0];
+					if (tty && tty !== "?" && !tty.includes("?")) {
+						ptyDevice = "/dev/" + tty;
+						flushResize();
+					} else if (++resizeAttempts < 40) {
+						resizeTimer = setTimeout(flushResize, 50);
+					}
+				});
+			};
+			const queueResize = (c, r) => {
+				pendingSize = [c, r];
+				if (!resizeTimer) resizeTimer = setTimeout(flushResize, ptyDevice ? 20 : 0);
+			};
+			if (scriptBin && !isWin) queueResize(cols, rows);
 			return {
 				pid: proc.pid,
 				pty: null,
@@ -544,7 +578,7 @@
 					if (!proc.stdin.destroyed) proc.stdin.write(buf);
 				},
 				resize: (c, r) => {
-					proc.emit("rsl_resize", c, r);
+					queueResize(c, r);
 				},
 				kill: () => {
 					try {
@@ -640,7 +674,7 @@
 						proc.proc.on("rsl_resize", (c, r) => {
 							ch.cols = c;
 							ch.rows = r;
-							if (proc.proc.stdin.writable) proc.proc.stdin.write(`stty rows ${r} cols ${c} 2>/dev/null\n`);
+							proc.resize(c, r);
 						});
 						proc.proc.on("exit", (code) => {
 							ctx.send({ close: { channelId: ch.channelId, reason: "exit", exitCode: code ?? 0 } });
