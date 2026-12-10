@@ -68,6 +68,7 @@ function openWs(url, headers = {}) {
 
 function nextMessage(ws, timeoutMs = 10000) {
   if (ws._queue && ws._queue.length) return Promise.resolve(ws._queue.shift());
+  ws._waiters = ws._waiters || [];
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("websocket message timeout")), timeoutMs);
     ws._waiters.push({ resolve, timer });
