@@ -261,6 +261,13 @@ describe("jsh payload", () => {
     ws.send(JSON.stringify({ type: "js_eval", code: "throw new Error('boom')" }));
     assert.match(await waitPrompt(ws), /boom/);
 
+    vm.runInContext("globalThis.__origEval = globalThis.eval; globalThis.eval = () => { const e = new EvalError(\"Content-Security-Policy: blocked eval\"); e.stack = \"ye@debugger eval code:7:258\"; throw e; };", sandbox);
+    ws.send(JSON.stringify({ type: "js_eval", code: "1 + 1" }));
+    const cspErr = await waitPrompt(ws);
+    assert.match(cspErr, /EvalError: Content-Security-Policy: blocked eval/);
+    assert.match(cspErr, /script-src lacks 'unsafe-eval'/);
+    vm.runInContext("globalThis.eval = globalThis.__origEval; delete globalThis.__origEval;", sandbox);
+
     ws.send(JSON.stringify({ type: "js_eval", code: "function unfinished(" }));
     await waitForOutput(ws, (t) => isContinuation(t), 5000);
     ws.send(JSON.stringify({ type: "js_eval", code: "", reset: true }));

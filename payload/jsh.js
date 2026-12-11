@@ -281,9 +281,16 @@
 		return s;
 	}
 
+	function errorHeader(err) {
+		return `${err.name || "Error"}: ${err.message || String(err)}`;
+	}
+
 	function formatError(err) {
 		if (err instanceof Error) {
-			return err.stack || `${err.name}: ${err.message}`;
+			const head = errorHeader(err);
+			if (!err.stack) return head;
+			const stack = String(err.stack);
+			return stack.startsWith(err.name || "Error") ? stack : `${head}\n${stack}`;
 		}
 		return String(err);
 	}
@@ -415,11 +422,19 @@
 
 	function formatStack(err) {
 		if (!err || !err.stack) return formatError(err);
-		return String(err.stack)
+		const head = errorHeader(err);
+		const stack = String(err.stack);
+		const lines = stack
 			.split("\n")
-			.filter((line, idx) => idx === 0 || line.includes("rsl-repl.js") || line.includes("<anonymous>"))
-			.slice(0, 6)
-			.join("\n");
+			.filter((line, idx) => (stack.startsWith(err.name || "Error") ? idx === 0 : false) || line.includes("rsl-repl.js") || line.includes("<anonymous>") || line.includes("debugger eval"));
+		const body = lines.slice(0, 5).join("\n");
+		return body ? `${head}\n${body}` : head;
+	}
+
+	function isCspEvalError(err) {
+		if (!err) return false;
+		const msg = String(err.message || err);
+		return err.name === "EvalError" || /Content-Security-Policy|unsafe-eval|Refused to evaluate/i.test(msg);
 	}
 
 	function shQuote(value) {
@@ -468,6 +483,9 @@
 				return;
 			}
 			error = formatStack(err);
+			if (isCspEvalError(err)) {
+				error += "\n[rsl] This page's Content-Security-Policy blocks eval() (script-src lacks 'unsafe-eval'). Use a page without strict CSP or the Node payload.";
+			}
 		} finally {
 			root.console = prevConsole;
 		}

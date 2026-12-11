@@ -1661,6 +1661,7 @@ const JsBuilderPanel = () => {
         {},
         el("li", {}, "No dependencies or native binary required: payload uses built-in WebSocket + JS eval and connects to /mux."),
         el("li", {}, "Browser tabs appear as runtime=browser hosts with a single persistent js channel in the page's global context (document, window, fetch)."),
+        el("li", {}, "Browser CSP note: pages sending script-src 'self' without 'unsafe-eval' (including this dashboard) block JS eval(). Test browser shells on pages without a strict CSP, or use the Node payload."),
         el("li", {}, "Node hosts get a persistent VM-backed js REPL (+ js) and regular OS shell channels (+ shell: bash, cmd, powershell, sh)."),
         el("li", {}, "At the js> prompt: top-level await and multi-line blocks work; /reset clears the VM context or pending input; Ctrl+D on an empty line closes the channel."),
         el("li", {}, "BUILD_TOKEN is embedded automatically when set; raw script is available at /dl/jsh?token=...&raw=1.")
