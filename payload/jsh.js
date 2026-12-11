@@ -2,6 +2,9 @@
 	"use strict";
 
 	const PROTO_VERSION = 1;
+	const FEATURE_FILE_TRANSFER = 1;
+	const FEATURE_PROXY = 2;
+	const FEATURE_FILE_MANAGER = 4;
 	const FEATURE_JS_SHELL = 8;
 	const te = new TextEncoder();
 	const td = new TextDecoder();
@@ -81,6 +84,56 @@
 		}
 		if (frame.ping) return fBytes(8, fVar(1, frame.ping.nonce || 0));
 		if (frame.pong) return fBytes(9, fVar(1, frame.pong.nonce || 0));
+		if (frame.fileStart) {
+			const f = frame.fileStart;
+			return fBytes(12, concat([fVar(1, f.transferId), fStr(2, f.path), fVar(3, f.size)]));
+		}
+		if (frame.fileChunk) {
+			const f = frame.fileChunk;
+			return fBytes(13, concat([fVar(1, f.transferId), fBytes(2, f.data)]));
+		}
+		if (frame.fileDone) {
+			const f = frame.fileDone;
+			return fBytes(14, concat([fVar(1, f.transferId), fStr(2, f.error)]));
+		}
+		if (frame.proxyData) {
+			const p = frame.proxyData;
+			return fBytes(16, concat([fVar(1, p.proxyId), fBytes(2, p.data)]));
+		}
+		if (frame.proxyClose) {
+			const p = frame.proxyClose;
+			return fBytes(17, concat([fVar(1, p.proxyId), fStr(2, p.reason)]));
+		}
+		if (frame.proxyOpenOk) return fBytes(18, fVar(1, frame.proxyOpenOk.proxyId));
+		if (frame.proxyOpenError) {
+			const p = frame.proxyOpenError;
+			return fBytes(19, concat([fVar(1, p.proxyId), fStr(2, p.message)]));
+		}
+		if (frame.fsListResult) {
+			const r = frame.fsListResult;
+			return fBytes(21, concat([
+				fVar(1, r.requestId),
+				fStr(2, r.error),
+				...(r.entries || []).map((e) => fBytes(3, concat([
+					fStr(1, e.name),
+					fVar(2, e.isDir),
+					fVar(3, e.size),
+					fVar(4, e.modTime),
+				]))),
+				fStr(4, r.absolutePath),
+			]));
+		}
+		if (frame.fsStatResult) {
+			const r = frame.fsStatResult;
+			return fBytes(23, concat([
+				fVar(1, r.requestId),
+				fStr(2, r.error),
+				fVar(3, r.exists),
+				fVar(4, r.isDir),
+				fVar(5, r.size),
+				fVar(6, r.modTime),
+			]));
+		}
 		if (frame.jsResult) {
 			const r = frame.jsResult;
 			return fBytes(25, concat([
@@ -186,6 +239,24 @@
 				return { pong: { nonce: val(1) } };
 			case 10:
 				return { autoExec: { os: str(1), shell: str(2), script: bytes(3) } };
+			case 11:
+				return { fileRequest: { transferId: num(val(1)), path: str(2) } };
+			case 12:
+				return { fileStart: { transferId: num(val(1)), path: str(2), size: num(val(3)) } };
+			case 13:
+				return { fileChunk: { transferId: num(val(1)), data: bytes(2) } };
+			case 14:
+				return { fileDone: { transferId: num(val(1)), error: str(2) } };
+			case 15:
+				return { proxyOpen: { proxyId: num(val(1)), host: str(2), port: num(val(3)) } };
+			case 16:
+				return { proxyData: { proxyId: num(val(1)), data: bytes(2) } };
+			case 17:
+				return { proxyClose: { proxyId: num(val(1)), reason: str(2) } };
+			case 20:
+				return { fsList: { requestId: num(val(1)), path: str(2) } };
+			case 22:
+				return { fsStat: { requestId: num(val(1)), path: str(2) } };
 			case 24:
 				return {
 					jsEval: {
@@ -440,9 +511,130 @@
 	}
 
 	async function createNodeChannels(ctx, node) {
-		const { os, vm, util, childProcess, fs } = node;
+		const { os, vm, util, childProcess, fs, path, net } = node;
 		const ptyModule = os.platform() !== "win32" ? optionalRequire("node-pty") : null;
 		const scriptBin = ["/usr/bin/script", "/bin/script", "/usr/local/bin/script"].find((p) => fs.existsSync(p)) || null;
+		const proxies = new Map();
+		const uploads = new Map();
+
+		function validateFilePath(p) {
+			if (!p || p.includes("\x00")) throw new Error("invalid path");
+			const clean = path.normalize(p);
+			if (clean.split(/[\\/]/).includes("..")) throw new Error("directory traversal in path");
+			return path.isAbsolute(clean) ? clean : path.join(process.cwd(), clean);
+		}
+
+		async function sendFile(req) {
+			const fail = (err) => ctx.send({ fileDone: { transferId: req.transferId, error: err && err.message ? err.message : String(err) } });
+			let filePath;
+			try {
+				filePath = validateFilePath(req.path);
+				const st = await fs.promises.stat(filePath);
+				if (st.isDirectory()) throw new Error("path is a directory");
+				ctx.send({ fileStart: { transferId: req.transferId, path: req.path, size: st.size } });
+				await new Promise((resolve, reject) => {
+					const stream = fs.createReadStream(filePath, { highWaterMark: 16384 });
+					stream.on("data", (buf) => ctx.send({ fileChunk: { transferId: req.transferId, data: new Uint8Array(buf) } }));
+					stream.on("error", reject);
+					stream.on("end", resolve);
+				});
+				ctx.send({ fileDone: { transferId: req.transferId, error: "" } });
+			} catch (err) {
+				fail(err);
+			}
+		}
+
+		function startFileReceive(fsMsg) {
+			try {
+				const filePath = validateFilePath(fsMsg.path);
+				const stream = fs.createWriteStream(filePath, { flags: "w", mode: 0o644 });
+				let failed = false;
+				stream.on("error", (err) => {
+					failed = true;
+					uploads.delete(fsMsg.transferId);
+					ctx.send({ fileDone: { transferId: fsMsg.transferId, error: err.message } });
+				});
+				stream.on("finish", () => {
+					uploads.delete(fsMsg.transferId);
+					if (!failed) ctx.send({ fileDone: { transferId: fsMsg.transferId, error: "" } });
+				});
+				uploads.set(fsMsg.transferId, stream);
+			} catch (err) {
+				ctx.send({ fileDone: { transferId: fsMsg.transferId, error: err.message || String(err) } });
+			}
+		}
+
+		function receiveFileChunk(fc) {
+			const stream = uploads.get(fc.transferId);
+			if (stream && !stream.destroyed) stream.write(Buffer.from(fc.data));
+		}
+
+		function finishFileReceive(fd) {
+			const stream = uploads.get(fd.transferId);
+			if (!stream) return;
+			uploads.delete(fd.transferId);
+			stream.end();
+		}
+
+		function openProxy(req) {
+			const sock = net.createConnection({ host: req.host, port: req.port, timeout: 10000 });
+			let opened = false;
+			proxies.set(req.proxyId, sock);
+			sock.on("connect", () => {
+				opened = true;
+				sock.setTimeout(0);
+				ctx.send({ proxyOpenOk: { proxyId: req.proxyId } });
+			});
+			sock.on("data", (buf) => ctx.send({ proxyData: { proxyId: req.proxyId, data: new Uint8Array(buf) } }));
+			sock.on("error", (err) => {
+				if (!opened) ctx.send({ proxyOpenError: { proxyId: req.proxyId, message: err.message } });
+			});
+			sock.on("close", () => {
+				proxies.delete(req.proxyId);
+				ctx.send({ proxyClose: { proxyId: req.proxyId, reason: "proxy connection closed" } });
+			});
+		}
+
+		function proxyData(pd) {
+			const sock = proxies.get(pd.proxyId);
+			if (sock && !sock.destroyed) sock.write(Buffer.from(pd.data));
+		}
+
+		function proxyClose(pc) {
+			const sock = proxies.get(pc.proxyId);
+			proxies.delete(pc.proxyId);
+			if (sock) sock.destroy();
+		}
+
+		async function fsList(req) {
+			try {
+				const dirPath = path.resolve(req.path || ".");
+				const dirents = await fs.promises.readdir(dirPath, { withFileTypes: true });
+				const entries = [];
+				for (const d of dirents) {
+					let size = 0;
+					let modTime = 0;
+					try {
+						const st = await fs.promises.stat(path.join(dirPath, d.name));
+						size = st.size;
+						modTime = Math.trunc(st.mtimeMs);
+					} catch {}
+					entries.push({ name: d.name, isDir: d.isDirectory(), size, modTime });
+				}
+				ctx.send({ fsListResult: { requestId: req.requestId, error: "", absolutePath: dirPath, entries } });
+			} catch (err) {
+				ctx.send({ fsListResult: { requestId: req.requestId, error: err.message || String(err), absolutePath: "", entries: [] } });
+			}
+		}
+
+		async function fsStat(req) {
+			try {
+				const st = await fs.promises.stat(req.path);
+				ctx.send({ fsStatResult: { requestId: req.requestId, error: "", exists: true, isDir: st.isDirectory(), size: st.size, modTime: Math.trunc(st.mtimeMs) } });
+			} catch (err) {
+				ctx.send({ fsStatResult: { requestId: req.requestId, error: err.code === "ENOENT" ? "" : (err.message || String(err)), exists: false, isDir: false, size: 0, modTime: 0 } });
+			}
+		}
 
 		function makeVmContext(ch) {
 			const sandbox = {
@@ -702,10 +894,25 @@
 				ch.evaluating = true;
 				evalQueue = evalQueue.then(() => runEval(ch, frame)).catch((err) => {
 					ch.evaluating = false;
-					sendResult(ch.channelId, frame.evalId, wrapCrlf(formatError(err) + "\n"), true, false);
+					sendResult(ch.channelId, frame.evalId, "", wrapCrlf(formatStack(err) + "\n"), false);
 				}).then(() => {
 					ch.evaluating = false;
 				});
+			},
+			sendFile,
+			startFileReceive,
+			receiveFileChunk,
+			finishFileReceive,
+			openProxy,
+			proxyData,
+			proxyClose,
+			fsList,
+			fsStat,
+			dispose() {
+				for (const sock of proxies.values()) sock.destroy();
+				proxies.clear();
+				for (const stream of uploads.values()) stream.destroy();
+				uploads.clear();
 			},
 		};
 	}
@@ -755,12 +962,14 @@
 						version: PROTO_VERSION,
 						tags,
 						token,
-						features: FEATURE_JS_SHELL,
+						features: FEATURE_FILE_TRANSFER | FEATURE_PROXY | FEATURE_FILE_MANAGER | FEATURE_JS_SHELL,
 						runtime: "node",
 					};
 					channelApi = await createNodeChannels(ctx, {
 						os,
 						fs,
+						path: await loadBuiltin("node:path"),
+						net: await loadBuiltin("node:net"),
 						vm: await loadBuiltin("node:vm"),
 						util: await loadBuiltin("node:util"),
 						childProcess: await loadBuiltin("node:child_process"),
@@ -835,6 +1044,16 @@
 					const script = td.decode(frame.autoExec.script);
 					const proc = channelApi.spawnRaw(shell, ["-c", script]);
 					proc.on("error", () => {});
+				} else if (isNode && channelApi) {
+					if (frame.fileRequest) channelApi.sendFile(frame.fileRequest);
+					else if (frame.fileStart) channelApi.startFileReceive(frame.fileStart);
+					else if (frame.fileChunk) channelApi.receiveFileChunk(frame.fileChunk);
+					else if (frame.fileDone) channelApi.finishFileReceive(frame.fileDone);
+					else if (frame.proxyOpen) channelApi.openProxy(frame.proxyOpen);
+					else if (frame.proxyData) channelApi.proxyData(frame.proxyData);
+					else if (frame.proxyClose) channelApi.proxyClose(frame.proxyClose);
+					else if (frame.fsList) channelApi.fsList(frame.fsList);
+					else if (frame.fsStat) channelApi.fsStat(frame.fsStat);
 				}
 			};
 
@@ -842,6 +1061,7 @@
 				for (const ch of channels.values()) {
 					try { channelApi && channelApi.close(ch); } catch {}
 				}
+				try { channelApi && channelApi.dispose && channelApi.dispose(); } catch {}
 				channels.clear();
 				channelApi = null;
 				if (!closed && cfg.reconnect !== false) {

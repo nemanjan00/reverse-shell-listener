@@ -434,9 +434,8 @@ const termCtl = (() => {
         const oldLen = jsLine.length;
         const oldPos = jsPos;
         jsLine = jsLine.slice(jsPos);
-        redrawJsLine(oldLen, oldPos);
         jsPos = 0;
-        if (jsLine.length) term.write(`\x1b[${jsLine.length}D`);
+        redrawJsLine(oldLen, oldPos);
       } else if (ch === "\x0b") {
         const oldLen = jsLine.length;
         jsLine = jsLine.slice(0, jsPos);
@@ -445,9 +444,10 @@ const termCtl = (() => {
         const before = jsLine.slice(0, jsPos);
         const trimmed = before.replace(/\S+\s*$/, "");
         const oldLen = jsLine.length;
+        const oldPos = jsPos;
         jsLine = trimmed + jsLine.slice(jsPos);
         jsPos = trimmed.length;
-        redrawJsLine(oldLen, jsPos);
+        redrawJsLine(oldLen, oldPos);
       } else if (ch === "\x0c") {
         term.write("\x1b[2J\x1b[H");
         term.write(jsIncomplete ? "\x1b[33m... \x1b[0m" : "\x1b[32mjs>\x1b[0m ");
@@ -532,9 +532,10 @@ const termCtl = (() => {
         i += consumed - 1;
       } else if (code >= 0x20 || ch === "\t") {
         const oldLen = jsLine.length;
+        const oldPos = jsPos;
         jsLine = jsLine.slice(0, jsPos) + ch + jsLine.slice(jsPos);
         jsPos++;
-        redrawJsLine(oldLen, jsPos);
+        redrawJsLine(oldLen, oldPos);
       }
     }
   };

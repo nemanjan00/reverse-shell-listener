@@ -155,8 +155,9 @@ request is detected as HTTPS (e.g., behind an HTTPS reverse proxy).
   `kind: "js"`; the dashboard REPL sends `{type:"js_eval", code, reset}` over
   `/api/ws/session/:id`, and the server streams formatted output plus
   `{type:"js_status", incomplete}` prompts. Browser-runtime hosts only allow
-  `js` channels; Node hosts also allow OS shell channels via `spawn` (or
-  optional `node-pty`).
+  `js` channels (`features=8`); Node hosts also allow OS shell channels via
+  `spawn` (or optional `node-pty`), plus file transfer, file manager, and
+  proxy tunnels (`features=15`).
 - File transfer and file-system browser frames are relayed between the
   dashboard and the Go client as JSON over browser WebSockets and protobuf over
   the host's mux WebSocket.

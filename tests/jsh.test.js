@@ -1,6 +1,9 @@
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import net from "node:net";
 import vm from "node:vm";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -139,6 +142,7 @@ describe("jsh payload", () => {
         AUTH_SECRET: "test-secret-for-deterministic-tokens",
         BUILD_TOKEN: "buildtok",
         PROXY_PORT: "0",
+        PROXY_TOKEN: "proxytok",
         API_TOKEN: "apitok",
         ENABLE_TCP: "false",
         ENABLE_TLS: "false",
@@ -177,7 +181,7 @@ describe("jsh payload", () => {
     const rawBody = await raw.text();
     assert.ok(!rawBody.includes("__RSL_CONFIG__ ="));
     if (body.length < rawBody.length) {
-      assert.ok(body.length < 16000, `expected minified payload, got ${body.length} bytes`);
+      assert.ok(body.length < rawBody.length * 0.75, `expected minified payload, got ${body.length} bytes`);
     }
 
     const dl = await fetch(`${baseUrl}/api/build/jsh?server=https://c2.example&tags=demo&reconnect=0`, {
@@ -289,7 +293,7 @@ describe("jsh payload", () => {
       const hosts = await apiGet(baseUrl, cookie, "/api/hosts");
       return hosts.find((h) => h.runtime === "node" && (h.tags || "").includes("node-test"));
     }, 5000, "node host");
-    assert.equal(host.features & 8, 8);
+    assert.equal(host.features & 15, 15);
 
     const openChannel = async (command) => {
       const res = await fetch(`${baseUrl}/api/hosts/${host.id}/shells`, {
@@ -354,5 +358,90 @@ describe("jsh payload", () => {
       const s = await apiGet(baseUrl, cookie, `/api/sessions/${shChannel.sessionId}`);
       return s && s.alive === false;
     }, 5000, "shell exit");
+
+    const openHostWs = async (suffix) => {
+      const ws = new WebSocket(`${wsBase}/api/ws/host/${host.id}/${suffix}`, { headers: { "x-api-token": "apitok" } });
+      await new Promise((resolve, reject) => { ws.on("open", resolve); ws.on("error", reject); });
+      cleanups.push(() => ws.close());
+      return ws;
+    };
+    const onceJson = (ws, pred) => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`timeout waiting for ws json: ${pred.toString()}`)), 5000);
+      const onMsg = (data) => {
+        const obj = JSON.parse(data.toString());
+        if (!pred(obj)) return;
+        clearTimeout(timer);
+        ws.off("message", onMsg);
+        resolve(obj);
+      };
+      ws.on("message", onMsg);
+    });
+
+    const fsWs = await openHostWs("fs");
+    const listedPromise = onceJson(fsWs, (m) => m.type === "fs_list_result");
+    fsWs.send(JSON.stringify({ type: "fs_list", request_id: 1, path: root }));
+    const listed = await listedPromise;
+    assert.equal(listed.error, "");
+    assert.ok(listed.entries.some((e) => e.name === "package.json"));
+    const statPromise = onceJson(fsWs, (m) => m.type === "fs_stat_result");
+    fsWs.send(JSON.stringify({ type: "fs_stat", request_id: 2, path: path.join(root, "package.json") }));
+    const stat = await statPromise;
+    assert.equal(stat.exists, true);
+    assert.equal(stat.is_dir, false);
+    assert.ok(stat.size > 0);
+
+    const fileWs = await openHostWs("file");
+    const uploadPath = path.join(os.tmpdir(), `rsl-jsh-test-${process.pid}.txt`);
+    cleanups.push(() => fs.rmSync(uploadPath, { force: true }));
+    const uploadDone = onceJson(fileWs, (m) => m.error !== undefined && m.transfer_id === 10);
+    fileWs.send(JSON.stringify({ type: "file_start", transfer_id: 10, path: uploadPath, size: 23 }));
+    fileWs.send(JSON.stringify({ type: "file_chunk", transfer_id: 10, data: Buffer.from("hello jsh file transfer").toString("base64") }));
+    fileWs.send(JSON.stringify({ type: "file_done", transfer_id: 10 }));
+    assert.equal((await uploadDone).error, "");
+    assert.equal(fs.readFileSync(uploadPath, "utf8"), "hello jsh file transfer");
+
+    let received = Buffer.alloc(0);
+    const downloadPromise = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("timeout waiting for download")), 5000);
+      fileWs.on("message", (data) => {
+        const m = JSON.parse(data.toString());
+        if (m.transfer_id !== 11) return;
+        if (m.data) received = Buffer.concat([received, Buffer.from(m.data, "base64")]);
+        if (m.error !== undefined) {
+          clearTimeout(timer);
+          resolve(m);
+        }
+      });
+    });
+    fileWs.send(JSON.stringify({ type: "file_request", transfer_id: 11, path: uploadPath }));
+    assert.equal((await downloadPromise).error, "");
+    assert.equal(received.toString("utf8"), "hello jsh file transfer");
+
+    const echoServer = net.createServer((sock) => sock.pipe(sock));
+    await new Promise((r) => echoServer.listen(0, "127.0.0.1", r));
+    cleanups.push(() => echoServer.close());
+    const echoPort = echoServer.address().port;
+    const proxied = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("proxy timeout")), 5000);
+      const client = net.createConnection({ host: "127.0.0.1", port: Number(new URL(baseUrl).port) }, () => {
+        const auth = Buffer.from(`${host.id}:proxytok`).toString("base64");
+        client.write(`CONNECT 127.0.0.1:${echoPort} HTTP/1.1\r\nHost: 127.0.0.1:${echoPort}\r\nProxy-Authorization: Basic ${auth}\r\n\r\n`);
+      });
+      let buf = "";
+      client.on("error", reject);
+      client.on("data", (d) => {
+        buf += d.toString("utf8");
+        if (buf.includes("\r\n\r\n") && !buf.includes("200")) reject(new Error("proxy rejected: " + buf));
+        if (buf.includes("proxy-e2e-ok")) {
+          clearTimeout(timer);
+          client.destroy();
+          resolve(buf);
+        } else if (buf.includes("\r\n\r\n")) {
+          client.write("proxy-e2e-ok");
+        }
+      });
+    });
+    assert.match(proxied, /200/);
+    assert.match(proxied, /proxy-e2e-ok/);
   });
 });
