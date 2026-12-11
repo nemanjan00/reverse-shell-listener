@@ -64,6 +64,7 @@ const app = state({
   jsUsername: "",
   jsReconnect: true,
   jsCopied: "",
+  mcpCopied: "",
   building: false,
   hostDetailsId: null, // which host is shown in the details overlay
   search: "", // sidebar filter text
@@ -86,6 +87,7 @@ const app = state({
   proxyUrl: "",
   proxyEnabled: false,
   proxyToken: "",
+  apiToken: "",
   payloadsOpen: false,
   payloadsCopiedAll: false,
   payloadOs: "linux",
@@ -1068,6 +1070,7 @@ async function loadServerConfig() {
       app.proxyEnabled = Boolean(cfg.proxy_enabled);
       app.proxyToken = cfg.proxy_token || "";
       app.buildToken = cfg.build_token || "";
+      app.apiToken = cfg.api_token || "";
     }
   } catch {
     /* ignore */
@@ -1669,8 +1672,125 @@ const JsBuilderPanel = () => {
       )
     ),
     snippetBlock("mcp", "MCP — Claude Code (streamable HTTP)", () =>
-      `claude mcp add --transport http reverse-shell-listener ${location.origin}/mcp --header "Authorization: Bearer YOUR_API_TOKEN"`
+      `claude mcp add --transport http reverse-shell-listener ${location.origin}/mcp --header "Authorization: Bearer ${app.apiToken || "YOUR_API_TOKEN"}"`
     )
+  );
+};
+
+const MCP_TOOLS = [
+  ["list_hosts / list_sessions", "List connected mux hosts, channels, and active sessions."],
+  ["open_shell / run_command", "Open a PTY or JS channel and run one-off commands or shell scripts."],
+  ["js_eval", "Evaluate JavaScript in a persistent browser page or Node VM context."],
+  ["read_output / write_stdin / resize_session / upgrade_pty / close_session", "Interact with interactive shells (vim, top, ssh, python, etc.)."],
+  ["fs_list / fs_stat / download_file / upload_file", "Browse remote directories and transfer files up to 64 MB."],
+  ["get_payload_snippets", "Generate ready-to-run reverse shell one-liners and implant scripts."],
+];
+
+const McpModal = () => {
+  const baseUrl = () => location.origin;
+  const token = () => app.apiToken || "YOUR_API_TOKEN";
+  const httpUrl = () => `${baseUrl()}/mcp`;
+  const copyBtn = (key, fn) =>
+    el(
+      "button",
+      {
+        class: "btn micro",
+        onclick: () =>
+          copyText(fn(), () => {
+            app.mcpCopied = key;
+            setTimeout(() => {
+              if (app.mcpCopied === key) app.mcpCopied = "";
+            }, 1200);
+          }),
+      },
+      () => (app.mcpCopied === key ? "Copied!" : "Copy")
+    );
+  const block = (key, label, fn) =>
+    el(
+      "div",
+      { class: "payload-block" },
+      el("div", { class: "list-group-label" }, el("span", {}, label)),
+      el("pre", { class: "payload-script" }, fn),
+      copyBtn(key, fn)
+    );
+  return when(
+    () => app.modal === "mcp",
+    () =>
+      ModalShell({
+        title: "Connect MCP server",
+        onClose: closeModal,
+        children: [
+          when(
+            () => !app.apiToken,
+            () =>
+              el(
+                "div",
+                { class: "file-manager-error" },
+                "API_TOKEN is not set on the server. Set API_TOKEN in the environment and restart to enable /mcp."
+              )
+          ),
+          el(
+            "p",
+            { class: "sub" },
+            "Streamable HTTP MCP endpoint (stateless POST /mcp, authenticated with API_TOKEN). Exposes 15 tools for hosts, shells, JS eval, file transfer, and payload generation."
+          ),
+          block("claude", "Claude Code — HTTP transport", () =>
+            `claude mcp add --transport http reverse-shell-listener ${httpUrl()} --header "Authorization: Bearer ${token()}"`
+          ),
+          block("json", "Cursor / VS Code / Windsurf — mcp.json", () =>
+            JSON.stringify(
+              {
+                mcpServers: {
+                  "reverse-shell-listener": {
+                    type: "http",
+                    url: httpUrl(),
+                    headers: { Authorization: `Bearer ${token()}` },
+                  },
+                },
+              },
+              null,
+              2
+            )
+          ),
+          block("codex", "Codex CLI — ~/.codex/config.toml", () =>
+            `[mcp_servers.reverse-shell-listener]\nurl = "${httpUrl()}"\nhttp_headers = { Authorization = "Bearer ${token()}" }`
+          ),
+          block("stdio-cmd", "Local stdio bridge — command", () =>
+            `RSL_URL=${baseUrl()} RSL_TOKEN=${token()} npm run mcp`
+          ),
+          block("stdio-json", "Claude Desktop / stdio-only clients — claude_desktop_config.json", () =>
+            JSON.stringify(
+              {
+                mcpServers: {
+                  "reverse-shell-listener": {
+                    command: "npm",
+                    args: ["run", "mcp"],
+                    cwd: "/path/to/reverse-shell-listener",
+                    env: {
+                      RSL_URL: baseUrl(),
+                      RSL_TOKEN: token(),
+                    },
+                  },
+                },
+              },
+              null,
+              2
+            )
+          ),
+          el(
+            "div",
+            { class: "js-manual" },
+            el("div", { class: "list-group-label" }, el("span", {}, "Available tools")),
+            el(
+              "ul",
+              {},
+              ...MCP_TOOLS.map(([name, desc]) =>
+                el("li", {}, el("code", {}, name), " — ", desc)
+              )
+            )
+          ),
+        ],
+      })
   );
 };
 
@@ -2613,6 +2733,15 @@ const Sidebar = () =>
           onclick: openPayloads,
         },
         "Payloads"
+      ),
+      el(
+        "button",
+        {
+          class: "btn",
+          onclick: () => openModal("mcp"),
+          title: "MCP server connection guide",
+        },
+        "MCP"
       )
     ),
     el("div", {
@@ -2868,7 +2997,7 @@ function startLogDrag(e) {
 
 // --- Boot ------------------------------------------------------------------
 mount(document.getElementById("app"), () =>
-  el("div", { class: "app" }, Sidebar(), SidebarBackdrop(), Main(), HostDetails(), CommandPalette(), HelpModal(), BuildModal(), BadUsbModal(), PayloadsModal())
+  el("div", { class: "app" }, Sidebar(), SidebarBackdrop(), Main(), HostDetails(), CommandPalette(), HelpModal(), BuildModal(), BadUsbModal(), PayloadsModal(), McpModal())
 );
 
 connectSessionsStream();

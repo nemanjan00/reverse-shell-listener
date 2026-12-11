@@ -141,7 +141,14 @@ export function restRouter() {
   router.get("/config", (req, res) => {
     const proxyEnabled = Boolean(config.PROXY_TOKEN);
     if (!proxyEnabled) {
-      return res.json({ proxy_url: "", proxy_enabled: false, proxy_token: "", build_token: config.BUILD_TOKEN || "" });
+      return res.json({
+        proxy_url: "",
+        proxy_enabled: false,
+        proxy_token: "",
+        build_token: config.BUILD_TOKEN || "",
+        api_token: config.API_TOKEN || "",
+        mcp_enabled: Boolean(config.API_TOKEN),
+      });
     }
     const proto = req.secure || req.headers["x-forwarded-proto"] === "https" ? "https" : "http";
     const host = req.headers["x-forwarded-host"] || req.headers.host || "";
@@ -155,6 +162,8 @@ export function restRouter() {
       proxy_enabled: true,
       proxy_token: config.PROXY_TOKEN || "",
       build_token: config.BUILD_TOKEN || "",
+      api_token: config.API_TOKEN || "",
+      mcp_enabled: Boolean(config.API_TOKEN),
     });
   });
 

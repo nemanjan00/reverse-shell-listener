@@ -201,6 +201,8 @@ describe("integration", () => {
     assert.equal(body.proxy_enabled, true);
     assert.equal(body.proxy_token, "proxytok");
     assert.equal(body.build_token, "buildtok");
+    assert.equal(body.api_token, "apitok");
+    assert.equal(body.mcp_enabled, true);
   });
 
   it("rejects /dl without build token", async () => {

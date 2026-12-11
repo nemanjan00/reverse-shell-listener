@@ -207,7 +207,9 @@ When `ENABLE_MCP` is not disabled (default: enabled) and `API_TOKEN` is set,
 the server exposes a stateless [Model Context Protocol](https://modelcontextprotocol.io)
 endpoint at `POST /mcp` (streamable HTTP). It lets AI agents such as Claude
 Code or Cursor list connected hosts, open shells, run commands, evaluate JS in
-Node/browser REPLs, browse the remote filesystem, and upload/download files:
+Node/browser REPLs, browse the remote filesystem, and upload/download files.
+Click **MCP** in the dashboard sidebar for copyable client configs pre-filled
+with your server's URL and `API_TOKEN`:
 
 ```bash
 claude mcp add --transport http reverse-shell-listener https://rsl.example.com/mcp \

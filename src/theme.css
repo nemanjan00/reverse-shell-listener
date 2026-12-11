@@ -620,13 +620,14 @@ body {
 }
 
 .sidebar-actions {
-  display: flex;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
   padding: 10px 10px 14px;
   border-top: 1px solid var(--qrp-border);
 }
 .sidebar-actions .btn {
-  flex: 1;
+  padding: 7px 4px;
 }
 
 /* Host details overlay (click a host row in the sidebar) */
