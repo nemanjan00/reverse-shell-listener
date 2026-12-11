@@ -1664,8 +1664,12 @@ const JsBuilderPanel = () => {
         el("li", {}, "Browser CSP note: pages sending script-src 'self' without 'unsafe-eval' (including this dashboard) block JS eval(). Test browser shells on pages without a strict CSP, or use the Node payload."),
         el("li", {}, "Node hosts get a persistent VM-backed js REPL (+ js) and regular OS shell channels (+ shell: bash, cmd, powershell, sh)."),
         el("li", {}, "At the js> prompt: top-level await and multi-line blocks work; /reset clears the VM context or pending input; Ctrl+D on an empty line closes the channel."),
-        el("li", {}, "BUILD_TOKEN is embedded automatically when set; raw script is available at /dl/jsh?token=...&raw=1.")
+        el("li", {}, "BUILD_TOKEN is embedded automatically when set; raw script is available at /dl/jsh?token=...&raw=1."),
+        el("li", {}, "AI / MCP: streamable HTTP endpoint at POST /mcp (Bearer API_TOKEN) lets AI agents list hosts, run commands, eval JS, and transfer files. For stdio clients, run: RSL_URL=" + location.origin + " RSL_TOKEN=YOUR_API_TOKEN npm run mcp")
       )
+    ),
+    snippetBlock("mcp", "MCP — Claude Code (streamable HTTP)", () =>
+      `claude mcp add --transport http reverse-shell-listener ${location.origin}/mcp --header "Authorization: Bearer YOUR_API_TOKEN"`
     )
   );
 };

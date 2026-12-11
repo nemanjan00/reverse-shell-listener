@@ -44,6 +44,9 @@ const config = {
   // When unset, REST API access requires a session cookie + CSRF token.
   API_TOKEN: process.env.API_TOKEN || "",
 
+  // Model Context Protocol endpoint at POST /mcp (requires API_TOKEN).
+  ENABLE_MCP: bool(process.env.ENABLE_MCP, true),
+
   // HTTP CONNECT proxy. When PROXY_TOKEN is set, the proxy is enabled.
   // If PROXY_PORT is set (>0), the proxy listens on that dedicated TCP port.
   // If PROXY_PORT is 0/unset, the proxy handler is attached to the same HTTP

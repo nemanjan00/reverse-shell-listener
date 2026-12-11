@@ -21,6 +21,7 @@ tls/           self-signed cert generation for the TLS transport
 proto/         mux.proto — the protobuf schema for the mux transport
 client/        Go mux client (cmd/main.go, client.go, pty/, muxpb/)
 payload/       jsh.js — zero-dependency JS mux client for browsers and Node 22+
+mcp/           MCP server: server.js (tools), http.js (POST /mcp), stdio.js (bridge)
 src/           dashboard frontend (qrp + xterm.js, Dracula theme)
 public/        static dashboard shell (index.html); bundle output in public/dist/
 build.js       esbuild bundler config (src/ -> public/dist/)
@@ -120,6 +121,11 @@ request is detected as HTTPS (e.g., behind an HTTPS reverse proxy).
 - The CLI authenticates with `RSL_TOKEN` (or `RSL_API_TOKEN`) via the
   `X-API-Token` header on both REST and WebSocket connections.
 - `RSL_NOTIFY=0` disables desktop notifications.
+- `mcp/http.js` mounts a stateless streamable-HTTP MCP endpoint at `POST /mcp`
+  (enabled unless `ENABLE_MCP=false`, gated by `API_TOKEN`). `mcp/server.js`
+  operates directly on `hosts` / `registry` in-process; `mcp/stdio.js`
+  (`npm run mcp`) bridges stdio MCP clients to `${RSL_URL}/mcp` using
+  `RSL_TOKEN`.
 
 ## Conventions
 

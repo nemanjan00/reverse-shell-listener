@@ -23,6 +23,7 @@ import { startTls } from "./transports/tls.js";
 import { registerMux } from "./transports/mux.js";
 import { startProxy } from "./transports/proxy.js";
 import { dlRouter } from "./api/build.js";
+import { registerMcp } from "./mcp/http.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const isSecure = (req) =>
@@ -60,6 +61,11 @@ registerMux(app); // ws /mux — multiplexed protobuf shell transport
 // /dl cross-compiles + downloads the Go client for the target OS/arch.
 // Requires ?token=BUILD_TOKEN and is mounted before requireAuth.
 app.use("/dl", dlRouter());
+
+if (config.ENABLE_MCP) {
+  app.use("/mcp", express.json({ limit: "4mb" }));
+  registerMcp(app);
+}
 
 // --- Auth bootstrap (unauthenticated by necessity) -------------------------
 app.get("/login", (req, res) => {
@@ -122,4 +128,7 @@ if (config.ENABLE_WEBSHELL) {
 }
 if (config.ENABLE_MUX) {
   console.log(`[mux]  multiplexed shell transport at ws://…:${config.PORT}/mux`);
+}
+if (config.ENABLE_MCP) {
+  console.log(`[mcp]  Model Context Protocol endpoint at http://…:${config.PORT}/mcp`);
 }

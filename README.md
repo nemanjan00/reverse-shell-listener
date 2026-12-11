@@ -201,6 +201,37 @@ Available targets: `linux-amd64`, `linux-arm64`, `linux-arm-7`,
 `linux-mips-softfloat`, `linux-mipsle-softfloat`, `linux-386`,
 `darwin-arm64`, `darwin-amd64`, `windows-amd64`, `windows-arm64`.
 
+### MCP server (AI agent access)
+
+When `ENABLE_MCP` is not disabled (default: enabled) and `API_TOKEN` is set,
+the server exposes a stateless [Model Context Protocol](https://modelcontextprotocol.io)
+endpoint at `POST /mcp` (streamable HTTP). It lets AI agents such as Claude
+Code or Cursor list connected hosts, open shells, run commands, evaluate JS in
+Node/browser REPLs, browse the remote filesystem, and upload/download files:
+
+```bash
+claude mcp add --transport http reverse-shell-listener https://rsl.example.com/mcp \
+  --header "Authorization: Bearer YOUR_API_TOKEN"
+```
+
+For stdio-only clients (e.g. Claude Desktop), run the bundled stdio bridge:
+
+```json
+{
+  "mcpServers": {
+    "reverse-shell-listener": {
+      "command": "npm",
+      "args": ["run", "mcp"],
+      "cwd": "/path/to/reverse-shell-listener",
+      "env": {
+        "RSL_URL": "https://rsl.example.com",
+        "RSL_TOKEN": "YOUR_API_TOKEN"
+      }
+    }
+  }
+}
+```
+
 ### HTTP CONNECT proxy
 
 When `PROXY_TOKEN` is set, each mux host becomes an HTTP CONNECT proxy. The
